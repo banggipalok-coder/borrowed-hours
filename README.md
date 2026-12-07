@@ -1,8 +1,9 @@
 # BORROWED HOURS — everything you touch ages one year
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-point--and--click%20bounty-6b3a5e)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
-[![prize pool](https://img.shields.io/badge/pool-%24100%20%C2%B7%2050%20paid%20places-d4a94e)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
-[![license](https://img.shields.io/badge/license-MIT-2e8b6e)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+[![make.fun](https://make.fun/badge/best-point-and-click-game-20261206-2000.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+[![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/banggipalok-coder/borrowed-hours/rank.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+[![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/banggipalok-coder/borrowed-hours/reward.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+
 
 **Entry title:** BORROWED HOURS — everything you touch ages one year: ripen, melt,
 sprout and rust your way through 3 painted scenes, 14 hotspots, 7 ageing items
