@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BORROWED HOURS — everything you touch ages one year</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #14101d; color: #f3ead8; font-family: Georgia, 'Times New Roman', serif;
+         display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+  header { width: 1280px; max-width: 100vw; padding: 10px 16px 4px; display: flex;
+           justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 26px; letter-spacing: 4px; color: #ffd98a; font-weight: normal; }
+  h1 small { font-size: 13px; letter-spacing: 1px; color: #c9b8e8; font-style: italic; }
+  #hud { font-size: 15px; color: #e8dcc0; }
+  #hud b { color: #ffd98a; }
+  #stage { position: relative; width: 1280px; max-width: 100vw; }
+  canvas { display: block; width: 100%; border: 3px solid #4a3566; border-radius: 6px;
+           cursor: pointer; background: #1d1730; }
+  #dialogue { width: 1280px; max-width: 100vw; min-height: 64px; background: #241a3d;
+              border: 2px solid #4a3566; border-top: none; padding: 10px 16px;
+              font-size: 18px; line-height: 1.35; display: flex; gap: 14px; align-items: center; }
+  #speaker { color: #ffd98a; font-variant: small-caps; letter-spacing: 1px; white-space: nowrap; }
+  #bar { width: 1280px; max-width: 100vw; display: flex; gap: 10px; align-items: stretch;
+         padding: 8px 0 14px; }
+  #inventory { flex: 1; display: flex; gap: 8px; align-items: center; background: #1d1730;
+               border: 2px solid #4a3566; border-radius: 6px; padding: 6px 10px; min-height: 58px; }
+  #inventory .label { font-variant: small-caps; color: #c9b8e8; letter-spacing: 1px; }
+  .item { background: #322452; border: 2px solid #7a5fa8; border-radius: 6px; padding: 6px 10px;
+          font-size: 15px; cursor: pointer; color: #f3ead8; font-family: inherit; }
+  .item:hover { border-color: #ffd98a; }
+  .item.selected { background: #6b4a1f; border-color: #ffd98a; }
+  .item .age { color: #ffb37a; font-size: 12px; display: block; }
+  .ctl { background: #322452; border: 2px solid #7a5fa8; border-radius: 6px; color: #f3ead8;
+         padding: 6px 14px; font-size: 15px; cursor: pointer; font-family: inherit; }
+  .ctl:hover { border-color: #ffd98a; }
+  #objective { width: 1280px; max-width: 100vw; padding: 2px 16px 6px; font-size: 15px;
+               color: #b8e6c9; font-style: italic; }
+  #overlay { position: absolute; inset: 0; display: none; align-items: center;
+             justify-content: center; background: rgba(16,10,28,.78); z-index: 5; }
+  #overlay .card { background: #241a3d; border: 2px solid #ffd98a; border-radius: 10px;
+                   max-width: 640px; padding: 28px 34px; text-align: center; }
+  #overlay h2 { color: #ffd98a; letter-spacing: 3px; font-weight: normal; margin-bottom: 12px; }
+  #overlay p { font-size: 17px; line-height: 1.5; margin-bottom: 12px; text-align: left; }
+  #overlay button { background: #6b4a1f; border: 2px solid #ffd98a; color: #fff3d6;
+                    font-size: 18px; padding: 10px 26px; border-radius: 8px; cursor: pointer;
+                    font-family: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BORROWED HOURS <small>everything you touch ages one year</small></h1>
+  <div id="hud">Dawn in <b id="clock">40</b> touches &nbsp;·&nbsp; Years borrowed <b id="years">0</b>
+       &nbsp;·&nbsp; Score <b id="score">0</b></div>
+</header>
+<div id="objective"></div>
+<div id="stage">
+  <canvas id="cv" width="1280" height="640"></canvas>
+  <div id="overlay"><div class="card">
+    <h2 id="ov-title">BORROWED HOURS</h2>
+    <p id="ov-text"></p>
+    <button id="ov-btn">Begin the night</button>
+  </div></div>
+</div>
+<div id="dialogue"><span id="speaker">Sari</span><span id="line"></span></div>
+<div id="bar">
+  <div id="inventory"><span class="label">Carrying</span><span id="items"></span></div>
+  <button class="ctl" id="hint">Hint (H)</button>
+  <button class="ctl" id="rules">Rules (?)</button>
+  <button class="ctl" id="restart">Restart (R)</button>
+</div>
+<script>
+'use strict';
+/* ============================================================
+   BORROWED HOURS — a point-and-click mystery in three scenes.
+   THE LAW: everything Sari touches ages exactly one year.
+   Ice melts. Bananas ripen. Seeds sprout. Iron rusts through.
+   A locked gate, a frozen pump, a sleeping cat, one lost
+   wedding ring — and dawn arrives in 40 touches.
+   Systems: scene painter (canvas), hotspot engine, ageing
+   inventory, dialogue queue, objective tracker, hint ladder,
+   score + grade, WebAudio chimes. Fully offline, no assets.
+   ============================================================ */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = 1280, H = 640;
+
+// ---------- deterministic rng for painted texture ----------
+let seed = 1234567;
+function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+function reseed(n) { seed = n; }
+
+// ---------- game state ----------
+const S = {
+  scene: 'stall', touchesLeft: 40, years: 0, score: 0, started: false, over: false,
+  flags: {}, ages: {}, inventory: [], selected: null, hintStep: 0, hover: null,
+};
+const ITEMS = {
+  ice:    { name: 'Block of ice',    icon: '🧊', stages: ['frozen solid', 'dripping', 'a cold puddle in a cloth'] },
+  banana: { name: 'Green banana',    icon: '🍌', stages: ['hard and green', 'ripe and golden', 'black and sweet'] },
+  seed:   { name: 'Rain-tree seed',  icon: '🌰', stages: ['a hard seed', 'a cracked seed', 'a green sprout'] },
+  key:    { name: 'Iron gate key',   icon: '🗝️', stages: ['bright iron', 'rust-flecked', 'rusted through'] },
+  cloth:  { name: 'Batik cloth',     icon: '🧣', stages: ['new batik', 'soft and faded', 'threadbare'] },
+  ring:   { name: 'Wedding ring',    icon: '💍', stages: ['tarnished gold', 'warm gold', 'bright gold'] },
+  flower: { name: 'Night jasmine',   icon: '🌸', stages: ['a closed bud', 'open and fragrant', 'wilting'] },
+};
+function ageOf(id) { return S.ages[id] || 0; }
+function stageOf(id) { return ITEMS[id].stages[Math.min(ageOf(id), 2)]; }
+function has(id) { return S.inventory.includes(id); }
+function give(id) { if (!has(id)) { S.inventory.push(id); renderInventory(); } }
+function take(id) { S.inventory = S.inventory.filter(x => x !== id);
+  if (S.selected === id) S.selected = null; renderInventory(); }
+
+// ---------- dialogue ----------
+const lineEl = document.getElementById('line');
+const speakerEl = document.getElementById('speaker');
+function say(who, text) { speakerEl.textContent = who; lineEl.textContent = text; }
+function objective(text) { document.getElementById('objective').textContent = 'Objective: ' + text; }
+function refreshHud() {
+  document.getElementById('clock').textContent = S.touchesLeft;
+  document.getElementById('years').textContent = S.years;
+  document.getElementById('score').textContent = S.score;
+}
+function addScore(n, why) { S.score += n; refreshHud(); if (why) say('Sari', why); }
+
+// ---------- the law: one touch, one year ----------
+function touchAge(id) {
+  S.ages[id] = ageOf(id) + 1;
+  S.years += 1; S.touchesLeft -= 1; refreshHud(); renderInventory();
+  chime(520 + ageOf(id) * 90);
+  return ageOf(id);
+}
+function spendTouch() { S.touchesLeft -= 1; refreshHud(); checkDawn(); }
+function checkDawn() {
+  if (S.touchesLeft <= 0 && !S.over) endGame(false);
+}
+
+// ---------- tiny WebAudio chimes (no assets) ----------
+let audio = null;
+function chime(freq) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.5);
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.55);
+  } catch (e) { /* silent is fine */ }
+}
+// ---------- scene painting helpers ----------
+function sky(top, mid, bot) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, top); g.addColorStop(0.55, mid); g.addColorStop(1, bot);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function stars(n, sd) {
+  reseed(sd); ctx.fillStyle = 'rgba(255,244,214,0.85)';
+  for (let i = 0; i < n; i++) { const x = rnd() * W, y = rnd() * 300, r = rnd() * 1.8 + 0.4;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+}
+function moon(x, y, r) {
+  ctx.fillStyle = '#f7ead0'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(247,234,208,0.18)';
+  ctx.beginPath(); ctx.arc(x, y, r * 1.9, 0, 7); ctx.fill();
+}
+function lantern(x, y, color, sway) {
+  ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.beginPath();
+  ctx.moveTo(x, y - 46); ctx.lineTo(x + sway, y); ctx.stroke();
+  const g = ctx.createRadialGradient(x + sway, y + 16, 2, x + sway, y + 16, 46);
+  g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x + sway, y + 16, 46, 0, 7); ctx.fill();
+  ctx.fillStyle = color; ctx.beginPath();
+  ctx.ellipse(x + sway, y + 16, 15, 19, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(90,40,10,0.8)'; ctx.fillRect(x + sway - 8, y - 4, 16, 5);
+  ctx.fillRect(x + sway - 8, y + 32, 16, 5);
+}
+function roof(x, y, w, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  ctx.moveTo(x - 18, y); ctx.lineTo(x + w / 2, y - 64); ctx.lineTo(x + w + 18, y);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  for (let i = 1; i < 6; i++) { ctx.beginPath();
+    ctx.moveTo(x - 18 + i * (w + 36) / 6, y);
+    ctx.lineTo(x + w / 2, y - 64 + i * 3); ctx.stroke(); }
+}
+function ground(y, color) {
+  ctx.fillStyle = color; ctx.fillRect(0, y, W, H - y);
+  reseed(77); ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  for (let i = 0; i < 130; i++) ctx.fillRect(rnd() * W, y + rnd() * (H - y), 26, 3);
+}
+function crate(x, y, s, label) {
+  ctx.fillStyle = '#7a5230'; ctx.fillRect(x, y, s, s * 0.8);
+  ctx.strokeStyle = '#4c3018'; ctx.lineWidth = 3; ctx.strokeRect(x, y, s, s * 0.8);
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + s, y + s * 0.8);
+  ctx.moveTo(x + s, y); ctx.lineTo(x, y + s * 0.8); ctx.stroke();
+  if (label) { ctx.fillStyle = '#f3ead8'; ctx.font = 'bold 15px Georgia';
+    ctx.textAlign = 'center'; ctx.fillText(label, x + s / 2, y - 8); }
+}
+function sari(x, y, flip) {
+  // Sari, night-market keeper, in a violet kebaya with a gold sash.
+  ctx.save(); ctx.translate(x, y); if (flip) ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath(); ctx.ellipse(0, 4, 44, 10, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#3d2b5e'; // long skirt
+  ctx.beginPath(); ctx.moveTo(-20, -118); ctx.lineTo(20, -118);
+  ctx.lineTo(34, 0); ctx.lineTo(-34, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#5b3a8a'; // kebaya
+  ctx.beginPath(); ctx.moveTo(-24, -196); ctx.lineTo(24, -196);
+  ctx.lineTo(20, -112); ctx.lineTo(-20, -112); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#d4a94e'; ctx.fillRect(-21, -128, 42, 12); // gold sash
+  ctx.strokeStyle = '#e8b48c'; ctx.lineWidth = 13; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-22, -188); ctx.lineTo(-46, -128); ctx.stroke(); // left arm
+  ctx.beginPath(); ctx.moveTo(22, -188); ctx.lineTo(52, -150); ctx.stroke();  // reaching arm
+  ctx.fillStyle = '#ffd98a'; // the touch glow on her reaching hand
+  ctx.beginPath(); ctx.arc(54, -148, 10, 0, 7); ctx.fill();
+  ctx.fillStyle = '#e8b48c'; ctx.beginPath(); ctx.arc(0, -222, 27, 0, 7); ctx.fill(); // face
+  ctx.fillStyle = '#1c1428'; // hair cap + bun
+  ctx.beginPath(); ctx.arc(0, -230, 28, Math.PI * 0.95, Math.PI * 2.05); ctx.fill();
+  ctx.fillRect(-28, -232, 8, 34); ctx.fillRect(20, -232, 8, 34);
+  ctx.beginPath(); ctx.arc(-20, -252, 13, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ffd98a'; ctx.beginPath(); ctx.arc(-20, -252, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#241a30'; // eyes + smile
+  ctx.beginPath(); ctx.arc(-9, -222, 3, 0, 7); ctx.arc(10, -222, 3, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#8a4a3a'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(1, -212, 9, 0.25, Math.PI - 0.25); ctx.stroke();
+  ctx.restore();
+}
+function label(x, y, text, hot) {
+  ctx.font = 'bold 16px Georgia'; ctx.textAlign = 'center';
+  const w = ctx.measureText(text).width + 18;
+  ctx.fillStyle = hot ? 'rgba(255,217,138,0.95)' : 'rgba(20,14,34,0.82)';
+  ctx.beginPath(); ctx.roundRect(x - w / 2, y - 15, w, 26, 7); ctx.fill();
+  ctx.fillStyle = hot ? '#3a2410' : '#f3ead8'; ctx.fillText(text, x, y + 4);
+}
+function glowDot(x, y, t) {
+  const r = 7 + Math.sin(t / 280) * 2.5;
+  ctx.fillStyle = 'rgba(255,217,138,0.9)';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,217,138,0.5)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x, y, r + 7, 0, 7); ctx.stroke();
+}
+// ---------- the three scenes ----------
+function paintStall(t) {
+  sky('#191233', '#33205c', '#6b3a5e'); stars(90, 41); moon(1130, 92, 40);
+  ctx.fillStyle = '#241847'; // distant rooftops
+  for (let i = 0; i < 7; i++) { const x = i * 190 - 30;
+    ctx.fillRect(x, 300 - (i % 3) * 34, 170, 220); roof(x, 302 - (i % 3) * 34, 170, '#1c1238'); }
+  ground(520, '#3a2a4a');
+  // market stall: posts, striped awning, counter
+  ctx.fillStyle = '#5e3d22'; ctx.fillRect(120, 300, 16, 240); ctx.fillRect(620, 300, 16, 240);
+  for (let i = 0; i < 9; i++) { ctx.fillStyle = i % 2 ? '#c94f6d' : '#f3ead8';
+    ctx.beginPath(); ctx.moveTo(96 + i * 63, 302); ctx.lineTo(159 + i * 63, 302);
+    ctx.lineTo(140 + i * 63, 238); ctx.lineTo(116 + i * 63, 238); ctx.closePath(); ctx.fill(); }
+  ctx.fillStyle = '#7a5230'; ctx.fillRect(104, 452, 552, 26);
+  ctx.fillStyle = '#5e3d22'; ctx.fillRect(120, 478, 520, 62);
+  // goods on the counter: bananas, ice box, jasmine, seed jar
+  ctx.font = '58px serif'; ctx.textAlign = 'center';
+  for (const gx of [210, 330, 450, 560]) {
+    ctx.fillStyle = 'rgba(255,217,138,0.16)';
+    ctx.beginPath(); ctx.arc(gx, 420, 40, 0, 7); ctx.fill();
+  }
+  ctx.fillText(S.flags.tookBanana ? '🍃' : '🍌', 210, 442);
+  ctx.fillText('🧊', 330, 442); ctx.fillText('🌸', 450, 442); ctx.fillText('🌰', 560, 442);
+  crate(700, 470, 92, 'MANGOES'); crate(806, 492, 76, '');
+  // frozen hand pump
+  ctx.strokeStyle = '#8a93a8'; ctx.lineWidth = 14; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(980, 540); ctx.lineTo(980, 420); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(980, 430); ctx.lineTo(1046, 452); ctx.stroke();
+  ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(980, 420); ctx.lineTo(918, 392); ctx.stroke();
+  ctx.fillStyle = S.flags.pumpFree ? '#7fd4ff' : '#dfe9ff';
+  ctx.beginPath(); ctx.ellipse(980, 548, 66, 14, 0, 0, 7); ctx.fill();
+  if (!S.flags.pumpFree) { ctx.font = '30px serif'; ctx.fillText('❄️', 980, 404); }
+  // sleeping cat on the crates
+  ctx.font = '64px serif'; ctx.fillText('🐱', 748, 464);
+  if (!S.flags.catAwake) { ctx.font = '30px serif'; ctx.fillText('💤', 792, 414); }
+  // alley gate (right edge)
+  ctx.fillStyle = '#2c2145'; ctx.fillRect(1150, 330, 130, 210);
+  ctx.strokeStyle = '#0f0a1e'; ctx.lineWidth = 6;
+  for (let i = 0; i < 4; i++) { ctx.beginPath();
+    ctx.moveTo(1168 + i * 30, 336); ctx.lineTo(1168 + i * 30, 540); ctx.stroke(); }
+  ctx.font = '34px serif'; ctx.fillText(S.flags.gateOpen ? '🔓' : '🔒', 1214, 452);
+  lantern(170, 330, '#ffb37a', Math.sin(t / 700) * 5);
+  lantern(600, 330, '#ff8fab', Math.cos(t / 800) * 5);
+  lantern(900, 300, '#ffd98a', Math.sin(t / 900) * 4);
+  sari(430, 612, false);
+}
+function paintAlley(t) {
+  sky('#150f2c', '#2c1c52', '#54304f'); stars(60, 97); moon(150, 84, 34);
+  ground(520, '#33264a');
+  // brick walls both sides
+  for (const [x0, w] of [[0, 360], [920, 360]]) {
+    ctx.fillStyle = '#4a2f42'; ctx.fillRect(x0, 180, w, 360);
+    reseed(x0 + 5); ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 2;
+    for (let y = 210; y < 540; y += 30) { ctx.beginPath();
+      ctx.moveTo(x0, y); ctx.lineTo(x0 + w, y); ctx.stroke(); }
+    for (let i = 0; i < 26; i++) { const x = x0 + rnd() * w, y = 190 + rnd() * 340;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 28); ctx.stroke(); }
+  }
+  // laundry line with batik cloth
+  ctx.strokeStyle = 'rgba(240,230,210,0.7)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(300, 210); ctx.quadraticCurveTo(640, 268, 980, 210); ctx.stroke();
+  const sway = Math.sin(t / 800) * 6;
+  ctx.fillStyle = '#c94f6d'; ctx.fillRect(430 + sway, 238, 92, 128);
+  ctx.fillStyle = '#f3ead8';
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 5; j++) {
+    ctx.beginPath(); ctx.arc(448 + sway + i * 22, 258 + j * 24, 5, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#3a7ca5'; ctx.fillRect(700 - sway, 232, 84, 112);
+  ctx.fillStyle = '#2e8b6e'; ctx.fillRect(820 + sway, 226, 70, 96);
+  // rain barrel + drain where the ring glints
+  ctx.fillStyle = '#5e3d22'; ctx.beginPath();
+  ctx.moveTo(150, 440); ctx.lineTo(262, 440); ctx.lineTo(248, 552); ctx.lineTo(164, 552);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#7fd4ff'; ctx.beginPath(); ctx.ellipse(206, 442, 56, 12, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#191233'; ctx.beginPath(); ctx.ellipse(640, 566, 92, 20, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#8a93a8'; ctx.lineWidth = 5;
+  for (let i = -3; i <= 3; i++) { ctx.beginPath();
+    ctx.moveTo(640 + i * 22, 552); ctx.lineTo(640 + i * 22, 580); ctx.stroke(); }
+  if (!S.flags.ringFound) { ctx.font = '30px serif'; ctx.textAlign = 'center';
+    ctx.fillText('✨💍', 640, 548); }
+  // rooftop stairs
+  ctx.fillStyle = '#3d2b5e';
+  for (let i = 0; i < 6; i++) ctx.fillRect(1010 + i * 8, 540 - i * 44, 210 - i * 8, 44);
+  ctx.font = '40px serif'; ctx.fillText('🪴', 1120, 330);
+  lantern(520, 300, '#ffd98a', Math.sin(t / 750) * 5);
+  lantern(860, 330, '#ffb37a', Math.cos(t / 850) * 5);
+  sari(500, 614, false);
+}
+function paintRoof(t) {
+  sky('#1d1440', '#4a2a6e', '#a85a6e'); stars(50, 13); moon(640, 110, 52);
+  // dawn glow on the horizon, stronger as touches run out
+  const dawn = 1 - S.touchesLeft / 40;
+  const g = ctx.createLinearGradient(0, 300, 0, 560);
+  g.addColorStop(0, 'rgba(255,170,90,0)');
+  g.addColorStop(1, 'rgba(255,170,90,' + (0.25 + dawn * 0.55) + ')');
+  ctx.fillStyle = g; ctx.fillRect(0, 300, W, 260);
+  ctx.fillStyle = '#2c1c52';
+  for (let i = 0; i < 8; i++) { const x = i * 170 - 20, h = 120 + (i % 3) * 46;
+    ctx.fillRect(x, 520 - h, 150, h); roof(x, 522 - h, 150, '#211445'); }
+  ground(520, '#453058');
+  // grandmother's rooftop garden: pots, trellis, jasmine vine
+  const pots = [180, 300, 430, 880, 1000, 1120];
+  ctx.font = '54px serif'; ctx.textAlign = 'center';
+  pots.forEach((x, i) => ctx.fillText(['🌿', '🪴', '🌺', '🌿', '🪴', '🌻'][i], x, 548));
+  ctx.strokeStyle = '#5e3d22'; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(560, 540); ctx.lineTo(560, 330);
+  ctx.moveTo(760, 540); ctx.lineTo(760, 330); ctx.moveTo(545, 345); ctx.lineTo(775, 345); ctx.stroke();
+  ctx.strokeStyle = '#2e8b6e'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(560, 540);
+  ctx.bezierCurveTo(640, 470, 620, 400, 700, 352); ctx.stroke();
+  ctx.font = '30px serif';
+  [[600, 470], [640, 420], [700, 356], [660, 386]].forEach(p => ctx.fillText('🌸', p[0], p[1]));
+  // the empty planting pot waiting for the sprout
+  ctx.fillStyle = '#a85a3a'; ctx.beginPath();
+  ctx.moveTo(790, 486); ctx.lineTo(866, 486); ctx.lineTo(852, 552); ctx.lineTo(804, 552);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#3a2415'; ctx.beginPath(); ctx.ellipse(828, 488, 38, 9, 0, 0, 7); ctx.fill();
+  if (S.flags.planted) { ctx.font = '64px serif'; ctx.fillText('🌱', 828, 486); }
+  if (S.flags.treeGrown) { ctx.font = '150px serif'; ctx.fillText('🌳', 828, 500); }
+  // grandmother's chair + tea set
+  ctx.font = '58px serif'; ctx.fillText('🪑', 250, 470); ctx.fillText('🍵', 350, 492);
+  lantern(140, 320, '#ff8fab', Math.sin(t / 700) * 5);
+  lantern(1160, 320, '#ffd98a', Math.cos(t / 800) * 5);
+  sari(640, 616, false);
+}
+const PAINTERS = { stall: paintStall, alley: paintAlley, roof: paintRoof };
+// ---------- hotspots: the puzzle chain ----------
+// Chain: banana/cat -> key, gate lock rusts or key turns, pump thaws,
+// drain grate rusts -> ring, seed sprouts -> planted -> tree, ring home.
+function pickup(id, line) {
+  give(id); const a = touchAge(id); checkDawn();
+  say('Sari', line + ' (It is now ' + stageOf(id) + ' — my touch aged it a year.)');
+  renderInventory();
+}
+const HOTSPOTS = {
+  stall: [
+    { x: 210, y: 420, r: 52, label: 'Banana bunch', act() {
+        if (S.flags.tookBanana) return say('Sari', 'Only leaves left. One banana is enough.');
+        S.flags.tookBanana = true; pickup('banana', 'A green banana, hard as a stone.'); } },
+    { x: 330, y: 420, r: 52, label: 'Ice box', act() {
+        if (has('ice') || S.flags.iceUsed) return say('Sari', 'The ice box sweats in the night air.');
+        pickup('ice', 'A block of ice for the morning drinks.'); } },
+    { x: 450, y: 420, r: 52, label: 'Jasmine buds', act() {
+        if (has('flower')) return say('Sari', 'Grandmother loves night jasmine.');
+        pickup('flower', 'A closed jasmine bud.'); } },
+    { x: 560, y: 420, r: 52, label: 'Seed jar', act() {
+        if (has('seed') || S.flags.planted) return say('Sari', 'Rain-tree seeds, saved for years.');
+        pickup('seed', 'One rain-tree seed from Grandmother\'s jar.'); } },
+    { x: 748, y: 430, r: 62, label: 'Sleeping cat', act() {
+        if (S.selected === 'banana' && !S.flags.catAwake) {
+          take('banana'); S.flags.catAwake = true; spendTouch();
+          addScore(100); return say('Sari',
+            'The cat wakes, eats the ripe banana, and rolls off the crates. Underneath: the iron gate key!');
+        }
+        if (!S.flags.catAwake) { S.flags.catAwake = true; spendTouch(); addScore(40);
+          return say('Sari', 'I touch the cat. A year passes for her — she wakes older, ' +
+            'stretches, and pads away. The iron gate key was under her.'); }
+        say('Sari', 'She watches me now, one year wiser.'); } },
+    { x: 748, y: 510, r: 56, label: 'Crates', act() {
+        if (!S.flags.catAwake) return say('Sari', 'The cat is asleep on the crates. Something glints under her paw.');
+        if (!has('key') && !S.flags.gateOpen) { pickup('key', 'The iron gate key, bright and new.');
+          addScore(80); objective('Open the alley gate (right). A lock, like iron, rusts with years.'); return; }
+        say('Sari', 'Mangoes for tomorrow. If there is a tomorrow.'); } },
+    { x: 980, y: 460, r: 66, label: 'Frozen pump', act() {
+        if (S.flags.pumpFree) return say('Sari', 'Clear water, ready for the morning.');
+        S.flags.pumpFree = true; spendTouch(); addScore(100);
+        say('Sari', 'I touch the pump. A year of seasons rushes through it — ' +
+          'the ice inside melts and water bursts out, laughing.');
+        objective('Find Grandmother\'s ring. She dropped it near the alley drain.'); } },
+    { x: 1214, y: 440, r: 70, label: 'Alley gate', act() {
+        if (S.flags.gateOpen) { goScene('alley'); return; }
+        if (S.selected === 'key' || has('key')) {
+          S.flags.gateOpen = true; spendTouch(); addScore(100);
+          say('Sari', 'The bright key turns. The alley breathes cold air at me.');
+          objective('Search the alley: drain, laundry, stairs to the roof.');
+          setTimeout(() => goScene('alley'), 900); return;
+        }
+        S.flags.lockTouches = (S.flags.lockTouches || 0) + 1; spendTouch();
+        if (S.flags.lockTouches >= 2) { S.flags.gateOpen = true; addScore(120);
+          say('Sari', 'Two years of rust. The lock crumbles off the gate like a biscuit.');
+          setTimeout(() => goScene('alley'), 900);
+        } else say('Sari', 'Locked. The iron is rust-flecked now — one more year might break it.'); } },
+  ],
+  alley: [
+    { x: 476, y: 300, r: 66, label: 'Batik laundry', act() {
+        if (has('cloth')) return say('Sari', 'The laundry sways like slow flags.');
+        pickup('cloth', 'A batik cloth, still smelling of soap.'); } },
+    { x: 206, y: 496, r: 66, label: 'Rain barrel', act() {
+        spendTouch(); say('Sari', 'I touch the barrel. A year of rain rings the water, then stills.'); } },
+    { x: 640, y: 556, r: 84, label: 'Drain grate', act() {
+        if (S.flags.ringFound) return say('Sari', 'Only dark water down there now.');
+        if (!S.flags.grateRust) { S.flags.grateRust = true; spendTouch(); addScore(60);
+          return say('Sari', 'The grate is rusted shut. I touch it — a year of rust ' +
+            'eats the hinges. One more touch and it will lift.'); }
+        S.flags.ringFound = true; spendTouch(); pickup('ring',
+          'Grandmother\'s wedding ring, tarnished in the drain mud.');
+        addScore(150); objective('Take the ring to Grandmother\'s chair on the roof. ' +
+          'Plant the sprout first, if you can.'); } },
+    { x: 1120, y: 400, r: 80, label: 'Roof stairs', act() { goScene('roof'); } },
+    { x: 90, y: 470, r: 70, label: 'Back to stall', act() { goScene('stall'); } },
+  ],
+  roof: [
+    { x: 828, y: 510, r: 70, label: 'Empty pot', act() {
+        if (S.flags.treeGrown) return say('Sari', 'A young rain tree, taller than me already.');
+        if (S.flags.planted) { S.flags.treeGrown = true; spendTouch(); addScore(200);
+          return say('Sari', 'I touch the sprout. Years rush up its stem — bark, ' +
+            'branches, a green umbrella of leaves. Grandmother\'s tree, grown in a night.'); }
+        if (has('seed') && ageOf('seed') >= 2) {
+          take('seed'); S.flags.planted = true; spendTouch(); addScore(120);
+          return say('Sari', 'I plant the sprout in Grandmother\'s empty pot. ' +
+            'Touch it again and give it years.'); }
+        if (has('seed')) return say('Sari', 'The seed is still ' + stageOf('seed') +
+          '. Touch it in my hands (click it twice) until it sprouts, then plant it.');
+        say('Sari', 'An empty pot, waiting. Grandmother kept it for a rain tree.'); } },
+    { x: 280, y: 450, r: 76, label: 'Grandmother\'s chair', act() {
+        if (has('ring')) {
+          if (ageOf('ring') < 1) return say('Sari',
+            'The ring is tarnished. Touch it (click it twice) and let a year polish it first.');
+          return endGame(true);
+        }
+        say('Sari', 'Her chair, her tea gone cold. She will be here at dawn. ' +
+          'I must find her ring before then.'); } },
+    { x: 430, y: 520, r: 60, label: 'Garden pots', act() {
+        spendTouch(); say('Sari', 'I touch a pot. A year of growth spills over its rim in green.'); } },
+    { x: 90, y: 470, r: 70, label: 'Down to alley', act() { goScene('alley'); } },
+  ],
+};
+function goScene(name) {
+  S.scene = name; S.selected = null; renderInventory(); chime(392);
+  const lines = {
+    stall: 'My stall. Everything here is one touch older than it should be.',
+    alley: 'The alley. Laundry, rain barrel, and the drain where the ring fell.',
+    roof: 'Grandmother\'s roof garden. Dawn is coming up the sky.',
+  };
+  say('Sari', lines[name]);
+}
+// ---------- inventory: click selects, click again ages it ----------
+function renderInventory() {
+  const box = document.getElementById('items');
+  box.innerHTML = '';
+  if (!S.inventory.length) { box.textContent = '— empty hands —'; return; }
+  for (const id of S.inventory) {
+    const b = document.createElement('button');
+    b.className = 'item' + (S.selected === id ? ' selected' : '');
+    b.innerHTML = ITEMS[id].icon + ' ' + ITEMS[id].name +
+      '<span class="age">' + stageOf(id) + ' · aged ' + ageOf(id) + 'y</span>';
+    b.title = 'Click to select. Click again to touch it: +1 year.';
+    b.onclick = () => {
+      if (S.over) return;
+      if (S.selected !== id) { S.selected = id; renderInventory();
+        say('Sari', ITEMS[id].name + ': ' + stageOf(id) +
+          '. Click a hotspot to use it, or click it again to age it a year.'); return; }
+      const a = touchAge(id); checkDawn();
+      say('Sari', 'I touch the ' + ITEMS[id].name.toLowerCase() +
+        '. A year passes. It is now ' + stageOf(id) + '.');
+      if (id === 'seed' && a === 2) addScore(80);
+      if (id === 'flower' && a === 1) addScore(40);
+      if (id === 'ring' && a === 1) addScore(60);
+    };
+    box.appendChild(b);
+  }
+}
+// ---------- input: mouse + keyboard ----------
+function canvasPos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+function hotspotAt(p) {
+  return HOTSPOTS[S.scene].find(h => Math.hypot(p.x - h.x, p.y - h.y) <= h.r) || null;
+}
+cv.addEventListener('mousemove', e => { S.hover = hotspotAt(canvasPos(e)); });
+cv.addEventListener('click', e => {
+  if (!S.started || S.over) return;
+  const h = hotspotAt(canvasPos(e));
+  if (h) { h.act(); }
+  else say('Sari', 'Nothing there but night air. The glowing dots can be touched.');
+});
+document.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'h') showHint();
+  if (k === 'r') restart();
+  if (k === '?') showRules();
+  if (k === '1') goScene('stall');
+  if (k === '2' && S.flags.gateOpen) goScene('alley');
+  if (k === '3' && S.flags.gateOpen) goScene('roof');
+});
+// ---------- hints, rules, endings ----------
+const HINTS = [
+  'Take the banana, the seed and the jasmine from the counter. Picking things up ages them a year.',
+  'The cat sleeps on the crates. Feed her the ripe banana — or touch her and wake her a year older.',
+  'The gate key is under the cat. No key? Touch the lock twice and let rust do the work.',
+  'Touch the frozen pump: a year of seasons thaws it.',
+  'In the alley, touch the drain grate twice. Rust opens what hands cannot.',
+  'Click the seed in your hands twice until it sprouts, then plant it in the roof pot and touch it.',
+  'Touch the ring until it shines, then bring it to Grandmother\'s chair before dawn.',
+];
+function showHint() {
+  say('Hint', HINTS[Math.min(S.hintStep, HINTS.length - 1)]);
+  S.hintStep += 1; S.score = Math.max(0, S.score - 15); refreshHud();
+}
+function showOverlay(title, text, btn, fn) {
+  document.getElementById('ov-title').textContent = title;
+  document.getElementById('ov-text').innerHTML = text;
+  const b = document.getElementById('ov-btn');
+  b.textContent = btn; b.onclick = () => {
+    document.getElementById('overlay').style.display = 'none'; fn && fn(); };
+  document.getElementById('overlay').style.display = 'flex';
+}
+function showRules() {
+  showOverlay('HOW TO PLAY',
+    '<b>The law:</b> everything Sari touches ages exactly one year. Ice melts, ' +
+    'bananas ripen, seeds sprout, iron rusts through.<br><br>' +
+    '<b>Goal:</b> before dawn (40 touches), find Grandmother\'s lost wedding ring, ' +
+    'grow her rain tree, and bring the ring to her chair on the roof.<br><br>' +
+    '<b>Controls:</b> click glowing hotspots. Click an item to select it, click a ' +
+    'hotspot to use it, click the item again to age it a year. Keys: 1/2/3 scenes, ' +
+    'H hint, R restart, ? rules.', 'Back to the night', null);
+}
+function grade() {
+  const done = [S.flags.catAwake, S.flags.gateOpen, S.flags.pumpFree,
+    S.flags.ringFound, S.flags.planted, S.flags.treeGrown].filter(Boolean).length;
+  return done >= 6 && S.touchesLeft >= 12 ? 'S' : done >= 6 ? 'A' :
+         done >= 4 ? 'B' : done >= 2 ? 'C' : 'D';
+}
+function endGame(won) {
+  if (S.over) return; S.over = true;
+  if (won) { addScore(300 + S.touchesLeft * 10); chime(880); setTimeout(() => chime(1174), 220); }
+  const g = grade();
+  showOverlay(won ? 'DAWN, AND THE RING IS HOME' : 'DAWN ARRIVES',
+    (won ? 'Grandmother takes the bright ring and looks up at her rain tree, ' +
+           'grown in a single borrowed night. "You gave me back my years," she says.'
+         : 'The sky pales. Some years cannot be borrowed back — but the market ' +
+           'will open, and Sari will try again tonight.') +
+    '<br><br>Score <b>' + S.score + '</b> · Years borrowed <b>' + S.years +
+    '</b> · Touches left <b>' + S.touchesLeft + '</b> · Grade <b>' + g + '</b>',
+    'Play again', restart);
+}
+function restart() { location.reload(); }
+document.getElementById('hint').onclick = showHint;
+document.getElementById('rules').onclick = showRules;
+document.getElementById('restart').onclick = restart;
+// ---------- render loop ----------
+function frame(t) {
+  PAINTERS[S.scene](t || 0);
+  for (const h of HOTSPOTS[S.scene]) {
+    glowDot(h.x, h.y, t || 0);
+    label(h.x, h.y - h.r - 6, h.label, S.hover === h);
+  }
+  requestAnimationFrame(frame);
+}
+// ---------- opening ----------
+objective('Wake the cat, open the alley gate, and find Grandmother\'s ring before dawn.');
+say('Sari', 'Forty touches until dawn. Everything I touch ages a year. ' +
+  'Tonight, that is exactly what I need.');
+renderInventory(); refreshHud(); requestAnimationFrame(frame);
+showOverlay('BORROWED HOURS',
+  'Sari keeps a night-market stall, and she has a gift: <b>everything she ' +
+  'touches ages exactly one year.</b><br><br>Tonight her grandmother lost her ' +
+  'wedding ring down an alley drain, the gate is locked, the pump is frozen, ' +
+  'and a rain-tree seed has waited years to sprout. Dawn arrives in ' +
+  '<b>40 touches</b>.<br><br>Click glowing hotspots. Click an item to select ' +
+  'it; click it again to age it. Use years wisely: ripen, melt, sprout, rust.',
+  'Begin the night', () => { S.started = true; });
+// screenshot hooks for real captures (also handy for players)
+window.__borrowed = { S, goScene, give, HOTSPOTS };
+if (location.hash.startsWith('#play')) { S.started = true;
+  document.getElementById('overlay').style.display = 'none';
+  const q = new URLSearchParams(location.hash.slice(6));
+  if (q.get('scene')) goScene(q.get('scene'));
+  if (q.get('cover')) { // densest honest frame: mid-game stall, two items carried
+    S.flags.tookBanana = true; give('banana'); S.ages.banana = 1;
+    give('seed'); S.ages.seed = 1; S.years = 2; S.touchesLeft = 38; S.score = 40;
+    say('Sari', 'The banana ripened in my hand. The cat is watching it. One touch, one year.');
+    objective('Feed the cat the ripe banana, take the gate key, open the alley gate.');
+    renderInventory(); refreshHud();
+  }
+  if (q.get('roof')) { S.flags.planted = true; S.flags.treeGrown = true;
+    give('ring'); S.ages.ring = 1; give('flower'); S.ages.flower = 1;
+    S.years = 9; S.touchesLeft = 27; S.score = 640;
+    say('Sari', 'The rain tree grew in a night. The ring shines. Grandmother, I kept my promise.');
+    objective('Bring the bright ring to Grandmother\'s chair.');
+    renderInventory(); refreshHud();
+  }
+}
+</script>
+</body>
+</html>
